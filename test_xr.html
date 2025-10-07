@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Three.js WebXR Test</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>body { margin: 0; }</style>
+</head>
+<body>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/webxr/VRButton.js" type="module"></script>
+  
+  <button id="enterVR" style="position: fixed; top: 20px; left: 20px; z-index: 999;">
+    Enter VR
+  </button>
+
+  <script type="module">
+    import { PerspectiveCamera, Scene, WebGLRenderer, BoxGeometry, MeshBasicMaterial, Mesh } from 'https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js';
+
+    const scene = new Scene();
+    const camera = new PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 100);
+    camera.position.z = 1;
+
+    const renderer = new WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    const geometry = new BoxGeometry(0.2, 0.2, 0.2);
+    const material = new MeshBasicMaterial({ color: 0x44aa88 });
+    const cube = new Mesh(geometry, material);
+    scene.add(cube);
+
+    renderer.setAnimationLoop(() => {
+      cube.rotation.y += 0.01;
+      cube.rotation.x += 0.01;
+      renderer.render(scene, camera);
+    });
+
+    document.getElementById('enterVR').addEventListener('click', async () => {
+      if (navigator.xr) {
+        const supported = await navigator.xr.isSessionSupported('immersive-vr');
+        if (supported) {
+          const session = await navigator.xr.requestSession('immersive-vr', {
+            optionalFeatures: ['local-floor', 'bounded-floor']
+          });
+          renderer.xr.setSession(session);
+        } else {
+          alert("Immersive VR not supported.");
+        }
+      } else {
+        alert("WebXR not available.");
+      }
+    });
+  </script>
+</body>
+</html>

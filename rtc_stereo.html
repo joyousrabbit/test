@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>WebRTC with ROS (WebSocket Signaling)</title>
+</head>
+<body>
+  <h2>ROS WebRTC via WebSocket</h2>
+  <video id="remoteVideo" autoplay playsinline muted style="width:960px; height:720px; background:black;"></video>
+  <canvas id="xr-canvas"></canvas>
+  <br>
+  <h1>Press any key to send it over DataChannel</h1>
+  <p> i:forword  j:turn left  l:turn right  ,:backword  k:stop
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.155.0/build/three.module.js';
+    import { XRButton } from 'https://unpkg.com/three@0.155.0/examples/jsm/webxr/XRButton.js';
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, canvas: document.getElementById('xr-canvas') });
+    renderer.xr.enabled = true;
+    const xrBtn = XRButton.createButton(renderer);
+    xrBtn.style.position = 'absolute';
+    xrBtn.style.top = '900px';
+    xrBtn.style.left = '100px';
+    xrBtn.style.zIndex = 1000;
+    xrBtn.style.width = '200px';
+    xrBtn.style.height = '60px';
+    xrBtn.style.fontSize = '2em';
+    xrBtn.style.padding = '16px 32px';
+    xrBtn.textContent = 'Enter VR';
+    document.body.appendChild(xrBtn);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+    
+    const video = document.getElementById("remoteVideo");
+    let texture = null;
+    let videoReady = false;
+    video.addEventListener('playing', () => {
+      videoReady = true;
+      if (!texture) {
+        texture = new THREE.VideoTexture(video);
+        // Left eye material (left half of video)
+        leftMat.map = texture;
+        leftMat.map.offset.x = 0;
+        leftMat.map.repeat.x = 0.5;
+        // Right eye material (right half of video)
+        rightMat.map = texture;
+        rightMat.map.offset.x = 0.5;
+        rightMat.map.repeat.x = 0.5;
+      }
+    });
+
+    // Left eye material (left half of video)
+    const leftMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+    // Right eye material (right half of video)
+    const rightMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+
+    const geometry = new THREE.PlaneGeometry(2, 1.2);
+    const screenLeft = new THREE.Mesh(geometry, leftMat);
+    const screenRight = new THREE.Mesh(geometry, rightMat);
+    screenLeft.position.z = -3;
+    screenRight.position.z = -3;
+
+    // Scene will render different objects per eye
+    renderer.xr.setAnimationLoop((timestamp, frame) => {
+      const session = renderer.xr.getSession();
+      const pose = frame.getViewerPose(renderer.xr.getReferenceSpace());
+      if (pose && session && videoReady && texture) {
+        const views = pose.views;
+        for (let i = 0; i < views.length; i++) {
+          const view = views[i];
+          const viewport = session.renderState.baseLayer.getViewport(view);
+          renderer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height);
+          scene.clear();
+          if (view.eye === 'left') {
+            scene.add(screenLeft);
+            renderer.render(scene, camera);
+            scene.remove(screenLeft);
+          } else if (view.eye === 'right') {
+            scene.add(screenRight);
+            renderer.render(scene, camera);
+            scene.remove(screenRight);
+          }
+        }
+      }
+    });
+
+
+    const commandInput = document.getElementById("commandInput");
+
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" }
+      ]
+    });
+
+    let ws;
+
+    pc.addTransceiver("video", { direction: "recvonly" });
+    // Step 1: Create DataChannel BEFORE offer
+    const dataChannel = pc.createDataChannel("commands");
+
+    dataChannel.onopen = () => {
+      console.log("DataChannel is open");
+    };
+
+    dataChannel.onmessage = (event) => {
+      console.log("Received from ROS:", event.data);
+    };
+
+    // Step 2: Handle incoming video track
+    pc.ontrack = (event) => {
+      console.log("Receiving track", event.track.kind);
+      video.srcObject = event.streams[0];
+    };
+
+    // Step 3: WebSocket Signaling
+    async function startWebRTC() {
+      // Create offer after adding DataChannel
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      // Connect to signaling server via WebSocket
+      ws = new WebSocket("ws://172.232.38.163:5001/ws?role=offerer"); // 🔁 Replace with your server URL
+
+      ws.onopen = () => {
+        console.log("WebSocket connected");
+
+        ws.send(JSON.stringify({
+          type: "offer",
+          sdp: pc.localDescription.sdp
+        }));
+      };
+
+      ws.onmessage = async (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === "answer" && message.sdp) {
+          const remoteDesc = new RTCSessionDescription({
+            type: "answer",
+            sdp: message.sdp
+          });
+          await pc.setRemoteDescription(remoteDesc);
+          console.log("Remote answer set");
+        }
+      };
+
+      ws.onerror = (err) => {
+        console.error("WebSocket error:", err);
+      };
+
+      ws.onclose = () => {
+        console.log("WebSocket closed");
+      };
+    }
+
+    function sendCommand() {
+      const cmd = commandInput.value;
+      if (dataChannel && dataChannel.readyState === "open") {
+        dataChannel.send(cmd);
+        console.log("Sent command:", cmd);
+      } else {
+        alert("DataChannel not open yet.");
+      }
+    }
+    
+    // Keypress handler to send data
+    document.addEventListener('keypress', event => {
+      if (dataChannel.readyState === 'open') {
+        const payload = {
+          type: 'keyboard',
+          char: event.key
+        };
+        dataChannel.send(JSON.stringify(payload));
+      } else {
+        console.log('DataChannel not open');
+      }
+    });
+
+    // Gamepad (steering wheel) polling and sending values over DataChannel
+    function pollGamepadAndSend() {
+      if (dataChannel.readyState === 'open') {
+        const gamepads = navigator.getGamepads();
+        for (let i = 0; i < gamepads.length; i++) {
+          const gp = gamepads[i];
+          if (gp) {
+            const axes = [gp.axes[0], gp.axes[5], gp.axes[2]];
+            const payload = {
+              type: 'gamepad',
+              index: gp.index,
+              axes: axes,
+              buttons: gp.buttons.slice(0, 4).map(b => b.value) // first 4 buttons
+            };
+            dataChannel.send(JSON.stringify(payload));
+            // Only send from the first detected gamepad
+            break;
+          }
+        }
+      }
+      setTimeout(pollGamepadAndSend, 50); // poll every 50ms
+    }
+
+    // Start connection
+    startWebRTC();
+
+    // Start polling for gamepad input after a short delay to ensure DataChannel is ready
+    window.addEventListener("gamepadconnected", function (e) {
+        console.log("Gamepad connected:", e.gamepad);
+        setTimeout(pollGamepadAndSend, 1000);
+    });
+  </script>
+</body>
+</html>
